@@ -98,6 +98,10 @@ static int _nc_iai = 0;
 static int _nilast = 1;
 static double _grptol = 0.05;
 static int _collapse_mask = 0xff;
+static int _collapse_complex = 0;
+static int _collapse_sort = 1;
+static double _collapse_descl = 2.0;
+static double _collapse_derel = 0.25;
 static double _sfu_smin = -1.0;
 static double _sfu_dmax = 1.0;
 static double _sfu_minde = -1e30;
@@ -5310,6 +5314,11 @@ int MemENTable(char *fn) {
   return MemENTableWC(fn, 0, NULL, NULL);
 }
 
+int ENRecordIsUTA(EN_RECORD *r) {
+  if (r->j == -1 || r->j <= -9) return 1;
+  return 0;
+}
+
 int MemLevIsUTA(int i) {
   if (mem_en_table == NULL) {
     printf("MemENTable not built for level: %d\n", i);
@@ -8198,9 +8207,25 @@ int CompareENRecordEnergySU(const void *p0, const void *p1) {
 
   r0 = (EN_RECORD *) p0;
   r1 = (EN_RECORD *) p1;
+  
+  int u0, u1;
+  u0 = ENRecordIsUTA(r0);
+  u1 = ENRecordIsUTA(r1);
 
-  if (r0->j != -9 && r1->j == -9) return -1;
-  else if (r0->j == -9 && r1->j != -9) return 1;
+  if (!u0 && u1) return -1;
+  else if (u0 && !u1) return 1;
+
+  if (_collapse_complex == 0) {
+    int c = CompareENComplex(r0, r1);
+    if (c) {
+      double e0 = GetFloatFromInt(&r0->ibase);
+      double e1 = GetFloatFromInt(&r1->ibase);
+      if (e0 < e1) return -1;
+      else if (e0 > e1) return 1;
+      else return 0;
+    }
+  }
+  
   if (r0->energy < r1->energy) {
     return -1;
   } else if (r0->energy > r1->energy) {
@@ -8237,6 +8262,18 @@ int CompareENRecord(const void *p0, const void *p1) {
       }
     }
   }
+}
+
+int CompareENComplexEnergy(const void *c1, const void *c2) {
+  EN_RECORD *r1, *r2;
+
+  r1 = (EN_RECORD *) c1;
+  r2 = (EN_RECORD *) c2;
+  int d = strcmp(r1->ncomplex, r2->ncomplex);
+  if (d) return d;
+  if (r1->energy < r2->energy) return -1;
+  else if (r1->energy > r2->energy) return 1;
+  return 0;
 }
 
 int CompareENComplex(const void *c1, const void *c2) {
@@ -8597,6 +8634,7 @@ int FindLevelBlock(int n0, EN_RECORD *r0, EN_RECORD **r1p,
 int GetNComplex(NCOMPLEX *c, char *s) {
   int i, n, nq;
   char *p, buf[8192];
+  
   n = strlen(s);
   for (i = 0; i <= n; i++) {
     if (s[i] == '.') buf[i] = ' ';
@@ -10208,10 +10246,10 @@ void CombineDBase(char *ipr, char *opr, int k0i, int k1, int kic,
   printf("total time: %.3e\n", tt1-tt0);
 }
 
-int GroupLevels(EN_RECORD *rs, int nr, double ei, double des,
+int GroupLevels(EN_RECORD *rs, int nr, double eg, double ei, double des0,
 		int minlev, LEVGRP *rg) {
-  int i, ii, iu, ku, n, ng, j, k, j0;
-  double e0, w0, w, wt;
+  int i, ii, iu, ku, n, ng, j, k, i0, j0;
+  double e0, e1, w0, w, wt, des, der;
   float sw;
 
   if (nr <= minlev) {
@@ -10263,11 +10301,28 @@ int GroupLevels(EN_RECORD *rs, int nr, double ei, double des,
   } else {
     i = ng;
   }
-  
-  e0 = rs[i++].energy;
+
+  i0 = i++;
+  e0 = rs[i0].energy;
   n = 1;
   for (; i <= nr; i++) {
-    if (i == ii || i == ku || i == iu || i == nr || rs[i].energy-e0 > des) {
+    int dc = 0;
+    if (_collapse_complex == 0) {
+      dc = CompareENComplex(&rs[i], &rs[i0]);
+    }
+    e1 = rs[i].energy;
+    if (e1 < e0) e1 = e0;    
+    des = des0;
+    if (_collapse_derel > 0) {      
+      der = (e1-eg)*_collapse_derel;
+      if (der < des) des = der;
+    }
+    if (dc ||
+	i == ii ||
+	i == ku ||
+	i == iu ||
+	i == nr ||
+	rs[i].energy-e0 > des) {
       if (rg && n > 0) {
 	rg[ng].nlev = n;
 	rg[ng].ilev = malloc(sizeof(int)*n);
@@ -10311,7 +10366,10 @@ int GroupLevels(EN_RECORD *rs, int nr, double ei, double des,
 	rg[ng].r.energy /= wt;
       }
       n = 1;
-      if (i < nr) e0 = rs[i].energy;
+      if (i < nr) {
+	e0 = rs[i].energy;
+	i0 = i;
+      }
       ng++;
     } else {
       n++;
@@ -10321,6 +10379,15 @@ int GroupLevels(EN_RECORD *rs, int nr, double ei, double des,
   return ng;
 }
 
+int CompareLevGrp(const void *p1, const void *p2) {
+  LEVGRP *r1, *r2;
+  r1 = (LEVGRP *) p1;
+  r2 = (LEVGRP *) p2;
+  if (r1->r.energy < r2->r.energy) return -1;
+  else if (r1->r.energy > r2->r.energy) return 1;
+  else return 0;
+}
+  
 int LoadSFU(char *ipr, int ke, double **efu) {
   char buf[1024], ifn[1024];
   FILE *f;
@@ -10744,6 +10811,9 @@ void CollapseDBase(char *ipr, char *opr0, int k0, int k1,
       des0 = des00/HARTREE_EV;
       des1 = des01/HARTREE_EV;
     }
+    if (_collapse_descl > 0) {
+      des1 = des1*pow(z-k+1, _collapse_descl);
+    }
     ngrp[k] = 0;
     if (klev[k] == 0) continue;
     wt0 = WallTime();
@@ -10755,23 +10825,48 @@ void CollapseDBase(char *ipr, char *opr0, int k0, int k1,
       if (ra[k][j].j == -9) {
 	ra[k][j].j = -7;
       }
+      int *ib0 = NULL;
+      if (_collapse_complex == 0) {
+	ib0 = malloc(sizeof(int)*klev[k]);
+	for (j = 0; j < klev[k]; j++) {
+	  i = ra[k][j].ilev-imin[k];
+	  ib0[i] = ra[k][j].ibase;
+	}
+	qsort(ra[k], klev[k], sizeof(EN_RECORD), CompareENComplexEnergy);
+	e = ra[k][0].energy;
+	SaveFloatToInt(e, &ra[k][0].ibase);
+	for (j = 1; j < klev[k]; j++) {
+	  i = CompareENComplex(&ra[k][j-1], &ra[k][j]);
+	  if (i != 0) {
+	    e = ra[k][j].energy;
+	  }
+	  SaveFloatToInt(e, &ra[k][j].ibase);
+	}
+      }
       qsort(ra[k], klev[k], sizeof(EN_RECORD), CompareENRecordEnergySU);
       for (j = 0; j < klev[k]; j++) {
-	if (ra[k][0].j == -7) {
-	  ra[k][0].j = -9;
+	if (ra[k][j].j == -7) {
+	  ra[k][j].j = -9;
 	  break;
 	}
       }
+      if (ib0) {
+	for (j = 0; j < klev[k]; j++) {
+	  i = ra[k][j].ilev-imin[k];
+	  ra[k][j].ibase = ib0[i];
+	}
+	free(ib0);
+      }
     }
     if (k > 0) {
-      ei = ra[k][0].energy + GetGroundIP(z, k, -11);
+      ei = egrd[k] + GetGroundIP(z, k, -11);
     } else {
       ei = ra[k][klev[k]-1].energy+des1;
     }
-    ng0 = GroupLevels(ra[k], klev[k], ei, des0, minlevs, NULL);
+    ng0 = GroupLevels(ra[k], klev[k], egrd[k], ei, des0, minlevs, NULL);
     des = -1.0;
     if (ng0 > maxlevs) {
-      ng1 = GroupLevels(ra[k], klev[k], ei, des1, minlevs, NULL);
+      ng1 = GroupLevels(ra[k], klev[k], egrd[k], ei, des1, minlevs, NULL);
     } else {
       des = des0;
       ng = ng0;
@@ -10786,7 +10881,7 @@ void CollapseDBase(char *ipr, char *opr0, int k0, int k1,
       if (dm < 1) dm = 1;
       while (des1-des0 > EPS6) {
 	des = 0.5*(des0+des1);
-	ng = GroupLevels(ra[k], klev[k], ei, des, minlevs, NULL);
+	ng = GroupLevels(ra[k], klev[k], egrd[k], ei, des, minlevs, NULL);
 	if (abs(ng-maxlevs) <= dm) break;
 	if (ng > maxlevs) {
 	  des0 = des;
@@ -10797,7 +10892,10 @@ void CollapseDBase(char *ipr, char *opr0, int k0, int k1,
     }
     ngrp[k] = ng;
     rg[k] = malloc(sizeof(LEVGRP)*ng);
-    ng = GroupLevels(ra[k], klev[k], ei, des, minlevs, rg[k]);
+    ng = GroupLevels(ra[k], klev[k], egrd[k], ei, des, minlevs, rg[k]);
+    if (_collapse_sort > 0) {
+      qsort(rg[k], ng, sizeof(LEVGRP), CompareLevGrp);
+    }
     wt1 = WallTime();
     printf(" %d %d %.2e %.3e\n", klev[k], ngrp[k], des*HARTREE_EV, wt1-wt0);
   }
@@ -10826,6 +10924,7 @@ void CollapseDBase(char *ipr, char *opr0, int k0, int k1,
   n = 0;
   for (k = z; k >= 0; k--) {
     if (ngrp[k] == 0) continue;
+    
     h0.nele = k;
     InitFile(f1[0], &fh1[0], &h0);
     for (j = 0; j < ngrp[k]; j++) {	
@@ -12603,6 +12702,22 @@ void SetOptionDBase(char *s, char *sp, int ip, double dp) {
   }
   if (0 == strcmp(s, "dbase:collapse_mask")) {
     _collapse_mask = ip;
+    return;
+  }
+  if (0 == strcmp(s, "dbase:collapse_complex")) {
+    _collapse_complex = ip;
+    return;
+  }
+  if (0 == strcmp(s, "dbase:collapse_sort")) {
+    _collapse_sort = ip;
+    return;
+  }
+  if (0 == strcmp(s, "dbase:collapse_descl")) {
+    _collapse_descl = dp;
+    return;
+  }
+  if (0 == strcmp(s, "dbase:collapse_derel")) {
+    _collapse_derel = dp;
     return;
   }
   if (0 == strcmp(s, "dbase:restart")) {

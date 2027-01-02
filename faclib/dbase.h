@@ -792,6 +792,7 @@ void RecoupleRO(char *ifn, char *ofn);
 int CompareENRecordEnergy(const void *p0, const void *p1);
 int CompareENRecordEnergySU(const void *p0, const void *p1);
 int CompareENRecord(const void *p0, const void *p1);
+int CompareLevGrp(const void *p1, const void *p2);
 int CompareENComplex(const void *c1, const void *c2);
 int SortUniqNComplex(int n, EN_RECORD *a);
 int CompareENName(const void *c1, const void *c2);
@@ -803,7 +804,7 @@ int MatchLevelsPJ(int n0, EN_RECORD *r0, int n1, EN_RECORD *r1);
 int JoinDBase(char *pref, int nk, int *ks, int ic);
 void CombineDBase(char *ipr, char *opr,
 		  int k0, int k1, int kic, int nexc, int ic);
-int GroupLevels(EN_RECORD *rs, int nr, double ei, double des,
+int GroupLevels(EN_RECORD *rs, int nr, double eg, double ei, double des,
 		int minlev, LEVGRP *rg);
 void CollapseDBase(char *ipr, char *opr, int k0, int k1,
 		   double des0, double des1,
@@ -847,6 +848,7 @@ void Format2J(float sw, char *s);
 int SkipInvalid();
 void SetSkipInvalid(int m);
 int MemLevIsUTA(int i);
+int ENRecordIsUTA(EN_RECORD *r);
 
 #endif
 
